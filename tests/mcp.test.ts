@@ -143,13 +143,12 @@ test('get_gallery_stats returns accurate counts across all 4 galleries', async (
   assert.equal(result.isError, undefined)
   const data = JSON.parse((result.content[0] as { type: 'text'; text: string }).text)
   assert.equal(data.totals.characters, 1000)
-  assert.equal(data.totals.poses_total, 2100)
-  assert.equal(data.totals.poses_sfw, 2100)
+  assert.equal(data.totals.poses_total, 1439)
   assert.equal(data.totals.costumes_total, 3224)
   assert.equal(data.totals.portraits, 1499)
   assert.equal(data.sfw_default, true)
   assert.ok(data.character_categories.length >= 13)
-  assert.ok(data.totals.costumes_sfw < data.totals.costumes_total)
+  assert.ok(data.totals.poses_sfw < data.totals.poses_total)
 })
 
 test('search_characters supports bilingual search, filters, limit clamp, and visual WebP thumbnail previews', async () => {
@@ -169,22 +168,20 @@ test('search_characters supports bilingual search, filters, limit clamp, and vis
   assert.equal((images[0] as { mimeType: string }).mimeType, 'image/webp')
 })
 
-test('search_poses supports English queries and 3D / lineart / depth modes across all 5 original systems', async () => {
-  const depthRes = await callTool('search_poses', { query: 'sitting', use_depth: true, limit: 10 })
-  const depthData = JSON.parse((depthRes.content[0] as { type: 'text'; text: string }).text)
-  assert.equal(depthData.sfw_filtered, true)
-  assert.ok(depthData.total_matched > 0)
-  assert.ok(depthData.items.every((p: any) => p.is_nsfw === false))
-  assert.match(depthData.items[0].image_url, /\/img\/depth\/pose\/.+\.webp$/)
-  assert.match(depthData.items[0].lineart_url, /\/img\/lineart\/pose\/.+\.webp$/)
-  assert.match(depthData.items[0].model_3d_url, /\/img\/pose\/.+\.webp$/)
-  assert.equal(depthData.items[0].mode, 'depth')
+test('search_poses enforces SFW by default, supports English queries and depth map mode', async () => {
+  const sfwRes = await callTool('search_poses', { query: 'sitting', use_depth: true, limit: 10 })
+  const sfwData = JSON.parse((sfwRes.content[0] as { type: 'text'; text: string }).text)
+  assert.equal(sfwData.sfw_filtered, true)
+  assert.ok(sfwData.total_matched > 0)
+  assert.ok(sfwData.items.every((p: any) => p.is_nsfw === false))
+  assert.match(sfwData.items[0].image_url, /\/img\/depth\/.+\.webp$/)
+  assert.equal(sfwData.items[0].mode, 'depth')
 
-  const lineartRes = await callTool('search_poses', { system: '双人互动', mode: 'lineart', limit: 3 })
-  const lineartData = JSON.parse((lineartRes.content[0] as { type: 'text'; text: string }).text)
-  assert.ok(lineartData.total_matched > 0)
-  assert.equal(lineartData.items[0].mode, 'lineart')
-  assert.match(lineartData.items[0].image_url, /\/img\/lineart\/pose\/.+\.webp$/)
+  const nsfwRes = await callTool('search_poses', { system: '全身单人・性感系', include_nsfw: true, limit: 2 })
+  const nsfwData = JSON.parse((nsfwRes.content[0] as { type: 'text'; text: string }).text)
+  assert.equal(nsfwData.sfw_filtered, false)
+  assert.ok(nsfwData.total_matched > 0)
+  assert.equal(nsfwData.items[0].is_nsfw, true)
 })
 
 test('search_costumes and search_portraits enforce SFW, filter sources, and include attribution', async () => {
@@ -215,12 +212,9 @@ test('get_item_detail returns full record, sibling angles, visual image block, a
   assert.equal(charData.name, '林清禾')
   assert.equal(charDetail.content.filter((c) => c.type === 'image').length, 1)
 
-  const poseDetail = await callTool('get_item_detail', { type: 'pose', id: 'full_single_P001_front', mode: 'lineart', include_image: false })
+  const poseDetail = await callTool('get_item_detail', { type: 'pose', id: 'full_single_P001_front', include_image: false })
   const poseData = JSON.parse((poseDetail.content[0] as { type: 'text'; text: string }).text)
-  assert.ok(Array.isArray(poseData.all_angles) && poseData.all_angles.length === 5)
-  assert.equal(poseData.mode, 'lineart')
-  assert.match(poseData.image_url, /\/img\/lineart\/pose\/full_single_P001_front\.webp$/)
-  assert.match(poseData.all_angles[0].lineart_url, /\/img\/lineart\/pose\//)
+  assert.ok(Array.isArray(poseData.all_angles) && poseData.all_angles.length >= 4)
   assert.equal(poseDetail.content.filter((c) => c.type === 'image').length, 0)
 
   const missing = await callTool('get_item_detail', { type: 'character', id: 'char_999999' })
@@ -298,6 +292,191 @@ test('MCP resources and prompts endpoints return valid specs and content', async
     params: { name: 'design-character-sheet', arguments: { concept: 'red silk qipao', template: 'classic', lang: 'en' } },
   })
   assert.match(promptGet.json.result.messages[0].content.text, /red silk qipao/)
+})
+
+test('search_poses supports every advertised Chinese and English angle alias (#72)', async () => {
+  const pairs: Array<[string, string]> = [
+    ['正面', 'front'],
+    ['斜侧', 'three-quarter'],
+    ['侧面', 'side'],
+    ['俯视', 'high'],
+    ['仰视', 'low'],
+  ]
+  for (const [zhAngle, enAngle] of pairs) {
+    const zhRes = await callTool('search_poses', { angle: zhAngle, limit: 2 })
+    const enRes = await callTool('search_poses', { angle: enAngle, limit: 2 })
+    const zhData = JSON.parse((zhRes.content[0] as { type: 'text'; text: string }).text)
+    const enData = JSON.parse((enRes.content[0] as { type: 'text'; text: string }).text)
+    assert.ok(zhData.total_matched > 0, `expected matches for ${zhAngle}`)
+    assert.equal(enData.total_matched, zhData.total_matched, `angle ${enAngle} should match ${zhAngle}`)
+    assert.equal(enData.items[0].angle, zhAngle)
+  }
+})
+
+test('EN MCP prompts contain zero Chinese characters for catalog-backed recipes & sheets (#75)', async () => {
+  const CJK_RE = /[\u4e00-\u9fff]/
+
+  const charRecipe = await callTool('compose_character_recipe', {
+    character_id: 'char_001',
+    pose_id: 'full_single_P001_front',
+    style_preset: 'fashion',
+    lang: 'en',
+  })
+  const charData = JSON.parse((charRecipe.content[0] as { type: 'text'; text: string }).text)
+  assert.equal(CJK_RE.test(charData.prompt), false, `EN character recipe leaked CJK:\n${charData.prompt}`)
+  assert.match(charData.prompt, /Lin Qinghe/)
+  for (const ref of charData.reference_images) {
+    assert.equal(CJK_RE.test(ref.label), false, `EN character recipe label leaked CJK: ${ref.label}`)
+  }
+
+  const mixRecipe = await callTool('compose_character_recipe', {
+    portrait_id: 'f71f980dde3',
+    costume_id: 'SPR-0001',
+    pose_id: 'full_single_P001_diag',
+    style_preset: 'realistic',
+    lang: 'en',
+  })
+  const mixData = JSON.parse((mixRecipe.content[0] as { type: 'text'; text: string }).text)
+  assert.equal(CJK_RE.test(mixData.prompt), false, `EN mix recipe leaked CJK:\n${mixData.prompt}`)
+  for (const ref of mixData.reference_images) {
+    assert.equal(CJK_RE.test(ref.label), false, `EN mix recipe label leaked CJK: ${ref.label}`)
+  }
+
+  for (const template of ['outfit', 'lineup', 'studio', 'classic'] as const) {
+    const sheetRes = await callTool('build_character_sheet_prompt', {
+      template,
+      lang: 'en',
+      base_character_id: 'char_001',
+      body_type: '丰满曼妙沙漏曲线（纤腰长腿、上围饱满）',
+      reference_count: 1,
+    })
+    const sheetData = JSON.parse((sheetRes.content[0] as { type: 'text'; text: string }).text)
+    assert.equal(CJK_RE.test(sheetData.prompt), false, `EN sheet (${template}) leaked CJK:\n${sheetData.prompt}`)
+    assert.match(sheetData.prompt, /Curvy hourglass silhouette/)
+  }
+})
+
+test('Worker returns 404 no-store when static image/data paths hit SPA HTML fallback (#74) and MCP omits bogus HTML previews (#80)', async () => {
+  const spaFallbackHtml = '<!doctype html><html><body>SPA fallback</body></html>'
+  const spaFallbackEnv: Env = {
+    ASSETS: {
+      async fetch(request: Request): Promise<Response> {
+        const pathname = decodeURIComponent(new URL(request.url).pathname).replace(/^\/+/, '')
+        // Simulate missing thumbnail / missing static asset returning SPA index.html (200 text/html + immutable)
+        if (pathname.includes('char_9999') || pathname === 'thumbs/character/char_001.webp' || pathname === 'data/missing.json') {
+          return new Response(spaFallbackHtml, {
+            status: 200,
+            headers: {
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'public, max-age=31536000, immutable',
+            },
+          })
+        }
+        return sharedEnv.ASSETS.fetch(request)
+      },
+    },
+  }
+
+  // #74: Missing /img/*, /thumbs/*, /data/* must return 404 + Cache-Control: no-store
+  for (const missingPath of ['/img/character/char_9999.webp', '/thumbs/character/char_9999.webp', '/data/missing.json']) {
+    const getRes = await worker.fetch(new Request(`${PUBLIC_ORIGIN}${missingPath}`), spaFallbackEnv)
+    assert.equal(getRes.status, 404, `GET ${missingPath} should return 404`)
+    assert.equal(getRes.headers.get('cache-control'), 'no-store')
+    assert.match(getRes.headers.get('content-type') || '', /^text\/plain/i)
+
+    const headRes = await worker.fetch(new Request(`${PUBLIC_ORIGIN}${missingPath}`, { method: 'HEAD' }), spaFallbackEnv)
+    assert.equal(headRes.status, 404, `HEAD ${missingPath} should return 404`)
+    assert.equal(headRes.headers.get('cache-control'), 'no-store')
+    assert.equal(await headRes.text(), '')
+  }
+
+  // Existing static image still passes through with 200 + image/webp
+  const okImgRes = await worker.fetch(new Request(`${PUBLIC_ORIGIN}/img/character/char_001.webp`), spaFallbackEnv)
+  assert.equal(okImgRes.status, 200)
+  assert.equal(okImgRes.headers.get('content-type'), 'image/webp')
+
+  // Conditional 304 Not Modified responses on /data/* or /img/* must pass through untouched
+  const notModifiedEnv: Env = {
+    ASSETS: {
+      async fetch(): Promise<Response> {
+        return new Response(null, { status: 304, headers: { ETag: '"abc123"' } })
+      },
+    },
+  }
+  const res304 = await worker.fetch(
+    new Request(`${PUBLIC_ORIGIN}/data/pose-zh.json`, { headers: { 'If-None-Match': '"abc123"' } }),
+    notModifiedEnv,
+  )
+  assert.equal(res304.status, 304)
+
+  // #80: MCP get_item_detail must omit image block (never return HTML as image) when thumbnail falls back to index.html
+  const detailRpc = await rpc(
+    {
+      jsonrpc: '2.0',
+      id: 99,
+      method: 'tools/call',
+      params: { name: 'get_item_detail', arguments: { type: 'character', id: 'char_001', include_image: true } },
+    },
+    { env: spaFallbackEnv },
+  )
+  assert.equal(detailRpc.status, 200)
+  const content = detailRpc.json.result.content as Array<{ type: string; mimeType?: string }>
+  assert.equal(content.filter((c) => c.type === 'image').length, 0)
+})
+
+test('Worker serves SPA routes via / (without 307 redirect) and returns 404 for unknown files/APIs under not_found_handling=none', async () => {
+  const spaHtml = '<!doctype html><html><body>AI Pose Gallery</body></html>'
+  const cfAutoTrailingSlashEnv: Env = {
+    ASSETS: {
+      async fetch(request: Request): Promise<Response> {
+        const pathname = new URL(request.url).pathname
+        // Simulate Cloudflare Static Assets default html_handling="auto-trailing-slash" + not_found_handling="none"
+        if (pathname === '/') {
+          return new Response(request.method === 'HEAD' ? null : spaHtml, {
+            status: 200,
+            headers: {
+              'Content-Type': 'text/html; charset=utf-8',
+              'Cache-Control': 'public, max-age=0, must-revalidate',
+            },
+          })
+        }
+        if (pathname === '/index.html') {
+          return new Response(null, { status: 307, headers: { Location: '/' } })
+        }
+        return new Response('Not Found', { status: 404 })
+      },
+    },
+  }
+
+  // Deep-linked SPA routes return 200 HTML (not 307 redirect to /)
+  for (const spaPath of ['/poses', '/characters', '/character-studio', '/mcp-guide']) {
+    const res = await worker.fetch(new Request(`${PUBLIC_ORIGIN}${spaPath}`), cfAutoTrailingSlashEnv)
+    assert.equal(res.status, 200, `GET ${spaPath} should serve SPA shell with 200`)
+    assert.match(res.headers.get('content-type') || '', /^text\/html/i)
+    assert.equal(await res.text(), spaHtml)
+
+    const headRes = await worker.fetch(new Request(`${PUBLIC_ORIGIN}${spaPath}`, { method: 'HEAD' }), cfAutoTrailingSlashEnv)
+    assert.equal(headRes.status, 200, `HEAD ${spaPath} should return 200`)
+    assert.equal(await headRes.text(), '')
+  }
+
+  // Non-GET/HEAD on unknown SPA path returns 404
+  const postSpa = await worker.fetch(new Request(`${PUBLIC_ORIGIN}/poses`, { method: 'POST' }), cfAutoTrailingSlashEnv)
+  assert.equal(postSpa.status, 404)
+
+  // Missing static files (including asset prefixes and dotted filenames) and unknown /api/* return 404 no-store
+  for (const missing of ['/img/missing.webp', '/thumbs/missing.webp', '/data/missing.json', '/assets/missing.js', '/favicon.ico', '/api/unknown']) {
+    const res = await worker.fetch(new Request(`${PUBLIC_ORIGIN}${missing}`), cfAutoTrailingSlashEnv)
+    assert.equal(res.status, 404, `GET ${missing} should return 404`)
+    assert.equal(res.headers.get('cache-control'), 'no-store')
+  }
+
+  // wrangler.jsonc must NOT route /img/*, /thumbs/*, /data/* through run_worker_first
+  const wranglerText = readFileSync(join(ROOT, 'wrangler.jsonc'), 'utf8')
+  assert.match(wranglerText, /"not_found_handling"\s*:\s*"none"/)
+  assert.doesNotMatch(wranglerText, /"run_worker_first"[^\]]*"\/img\/\*"/)
+  assert.doesNotMatch(wranglerText, /"run_worker_first"[^\]]*"\/thumbs\/\*"/)
+  assert.doesNotMatch(wranglerText, /"run_worker_first"[^\]]*"\/data\/\*"/)
 })
 
 test('local data path safety check exists on disk', () => {

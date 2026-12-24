@@ -54,6 +54,7 @@ import {
   checkComfyWorkflow,
   COMFYUI_WORKFLOW_TEMPLATES,
   detectComfyUi,
+  effectiveRecipe,
   fileToDataUrl,
   fetchComfyObjectInfo,
   parseComfyWorkflowNodes,
@@ -61,7 +62,7 @@ import {
   stitchRecipeCanvas,
   STYLE_PRESETS,
 } from '@/services/aiGenerator'
-import { getPoseMode, poseImagePath, poseThumbPath, referenceImageUrl, uploadedReferences } from '@/lib/recipeImages'
+import { poseImagePath, poseThumbPath, referenceImageUrl, uploadedReferences } from '@/lib/recipeImages'
 import { useStudio } from '@/store/studioStore'
 import { getGptInputFidelity } from '@/lib/gptImageCapabilities'
 import type { RandomScope, ReferenceSlot } from '@/lib/randomRecipe'
@@ -105,7 +106,7 @@ function StudioPage() {
     setPortrait,
     setCostume,
     setPose,
-    setPoseRenderMode,
+    toggleRecipePoseDepth,
     addExtraImage,
     removeExtraImage,
     updateExtraImageName,
@@ -300,12 +301,12 @@ function StudioPage() {
   const isCharacterMode = recipe.mode === 'character'
   const missingReferences = activeProvider === 'comfyui' ? [
     { label: isCharacterMode ? '角色卡' : '人像', node: apiConfig.comfyuiParams.portraitNodeId, image: isCharacterMode ? recipe.character : recipe.portrait },
-    { label: '服装', node: apiConfig.comfyuiParams.costumeNodeId, image: recipe.costume },
+    { label: '服装', node: apiConfig.comfyuiParams.costumeNodeId, image: isCharacterMode ? null : recipe.costume },
     { label: '姿势', node: apiConfig.comfyuiParams.poseNodeId, image: recipe.pose },
-  ].filter((slot) => slot.node && slot.node !== 'none' && parsedComfyNodes.imageNodes.some((node) => node.id === slot.node && node.emptyValue === undefined) && !slot.image).map((slot) => slot.label) : activeProvider === 'pixai' ? [['人像', recipe.portrait], ['服装', recipe.costume], ['姿势', recipe.pose]].filter(([, image]) => !image).map(([label]) => String(label)) : []
+  ].filter((slot) => slot.node && slot.node !== 'none' && parsedComfyNodes.imageNodes.some((node) => node.id === slot.node && node.emptyValue === undefined) && !slot.image).map((slot) => slot.label) : activeProvider === 'pixai' ? (isCharacterMode ? [['角色卡', recipe.character], ['姿势', recipe.pose]] : [['人像', recipe.portrait], ['服装', recipe.costume], ['姿势', recipe.pose]]).filter(([, image]) => !image).map(([label]) => String(label)) : []
 
   const extraImages = recipe.extraImages || []
-  const hasStitchRefs = Boolean((isCharacterMode ? recipe.character : recipe.portrait) || recipe.costume || recipe.pose || extraImages.length > 0)
+  const hasStitchRefs = Boolean((isCharacterMode ? recipe.character : (recipe.portrait || recipe.costume)) || recipe.pose || extraImages.length > 0)
   const hasAnyRef = hasStitchRefs || activeWorkflowImages.length > 0
 
   const processFiles = async (files: File[]) => {
@@ -445,8 +446,9 @@ function StudioPage() {
   const handleGenerate = () => {
     if (activeProvider === 'comfyui') {
       const cp = apiConfig.comfyuiParams
-      const workflowImages = recipe.workflowImagesIdentity === workflowIdentity(cp.workflowJson) ? recipe.workflowImages || {} : {}
-      const selected = [recipe.portrait ? cp.portraitNodeId : '', recipe.costume ? cp.costumeNodeId : '', recipe.pose ? cp.poseNodeId : '', ...Object.keys(workflowImages)].filter((id) => id && id !== 'none')
+      const active = effectiveRecipe(recipe)
+      const workflowImages = active.workflowImagesIdentity === workflowIdentity(cp.workflowJson) ? active.workflowImages || {} : {}
+      const selected = [(active.character || active.portrait) ? cp.portraitNodeId : '', active.costume ? cp.costumeNodeId : '', active.pose ? cp.poseNodeId : '', ...Object.keys(workflowImages)].filter((id) => id && id !== 'none')
       const combinationError = validateReferenceCombinations(cp.workflowJson, selected)
       if (combinationError) { toast.error(combinationError); setShowAdvanced(true); return }
     }
@@ -566,20 +568,6 @@ function StudioPage() {
                   </span>
                 </button>
               </div>
-              {isCharacterMode && recipe.costume && (
-                <div className="flex items-center gap-1.5 rounded-lg bg-background px-2.5 py-1 text-[11px] text-muted-foreground ring-1 ring-border/60">
-                  <ShirtIcon className="size-3 text-primary" />
-                  <span className="max-w-[140px] truncate">{t('叠加换装：{name}', { name: costumeName(recipe.costume) })}</span>
-                  <button
-                    type="button"
-                    aria-label={t('取消叠加换装')}
-                    onClick={() => setCostume(null)}
-                    className="rounded-full p-0.5 hover:bg-muted hover:text-foreground"
-                  >
-                    <XIcon className="size-3" />
-                  </button>
-                </div>
-              )}
             </div>
 
             {showReferenceErrors && missingReferences.length > 0 && (
@@ -682,14 +670,6 @@ function StudioPage() {
                       {randomizingSlot === 'character' ? <LoaderCircleIcon className="size-3.5 animate-spin motion-reduce:animate-none" /> : <DicesIcon className="size-3.5" />}
                       {t('随机换一张')}
                     </Button>
-                    {!recipe.costume && (
-                      <Button type="button" variant="ghost" size="sm" className="ml-auto min-h-9 text-xs text-muted-foreground" asChild>
-                        <Link to="/costumes">
-                          <ShirtIcon className="size-3.5" />
-                          {t('+ 可选换装')}
-                        </Link>
-                      </Button>
-                    )}
                   </div>
                 </div>
               ) : (
@@ -829,34 +809,35 @@ function StudioPage() {
                           {recipe.pose.source !== 'upload' && (
                             <div
                               role="group"
-                              aria-label={t('切换 3D人偶、线稿或深度图')}
+                              aria-label={t('切换素体白模或深度图')}
                               className="inline-flex shrink-0 items-center rounded-md border border-border/70 bg-muted/70 p-0.5 text-[10px] leading-none"
                             >
-                              {(
-                                [
-                                  { id: '3d', label: t('3D') },
-                                  { id: 'lineart', label: t('线稿') },
-                                  { id: 'depth', label: t('深度') },
-                                ] as const
-                              ).map((opt) => {
-                                const active = getPoseMode(recipe.pose) === opt.id
-                                return (
-                                  <button
-                                    key={opt.id}
-                                    type="button"
-                                    onClick={() => setPoseRenderMode(opt.id)}
-                                    className={`rounded px-1.5 py-0.5 font-medium transition ${
-                                      active
-                                        ? opt.id === '3d'
-                                          ? 'bg-background text-foreground shadow-xs'
-                                          : 'bg-primary text-primary-foreground shadow-xs'
-                                        : 'text-muted-foreground hover:text-foreground'
-                                    }`}
-                                  >
-                                    {opt.label}
-                                  </button>
-                                )
-                              })}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (recipe.pose?.useDepth) toggleRecipePoseDepth()
+                                }}
+                                className={`rounded px-1.5 py-0.5 font-medium transition ${
+                                  !recipe.pose.useDepth
+                                    ? 'bg-background text-foreground shadow-xs'
+                                    : 'text-muted-foreground hover:text-foreground'
+                                }`}
+                              >
+                                {t('白模')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!recipe.pose?.useDepth) toggleRecipePoseDepth()
+                                }}
+                                className={`rounded px-1.5 py-0.5 font-medium transition ${
+                                  recipe.pose.useDepth
+                                    ? 'bg-primary text-primary-foreground shadow-xs'
+                                    : 'text-muted-foreground hover:text-foreground'
+                                }`}
+                              >
+                                {t('深度')}
+                              </button>
                             </div>
                           )}
                         </div>
@@ -934,7 +915,7 @@ function StudioPage() {
                 </div>
               )}
 
-              {activeProvider === 'pixai' && <p className="text-xs text-muted-foreground">{t('PixAI 需要人像、服装、姿势各一张，按此顺序上传，不发送拼图。')}{extraImages.length > 0 ? t('请先移除上方附加图后生成。') : t('附加图已禁用，请使用各槽位的上传按钮。')}</p>}
+              {activeProvider === 'pixai' && <p className="text-xs text-muted-foreground">{isCharacterMode ? t('PixAI 角色卡模式需要角色卡与姿势各一张，按此顺序上传，不发送拼图。') : t('PixAI 需要人像、服装、姿势各一张，按此顺序上传，不发送拼图。')}{extraImages.length > 0 ? t('请先移除上方附加图后生成。') : t('附加图已禁用，请使用各槽位的上传按钮。')}</p>}
               {/* 显式虚线上传/拖拽/粘贴提示区 */}
               {activeProvider !== 'pixai' && <>
               <div
